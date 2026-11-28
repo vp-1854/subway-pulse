@@ -80,6 +80,16 @@ Dashboard available at `http://localhost:8501`.
 
 ---
 
+## Smoke Tests
+
+**Full pipeline smoke test** (requires Kafka + Spark running):
+```bash
+python -m ingestion.inject_synthetic_delay --stop-id 127N --delay 600
+```
+Target end-to-end latency: marker turns yellow/red within 60 seconds.
+
+---
+
 ## Processing Jobs
 
 The processing scripts are CLI-driven and default to local paths under `data/`.
@@ -127,7 +137,7 @@ subway-pulse/
 ├── infra/           # Docker Compose, DB init scripts
 ├── ingestion/       # Kafka producers, GTFS + weather pollers
 ├── processing/      # PySpark batch and streaming jobs
-├── serving/         # FastAPI app (health check)
+├── serving/         # FastAPI app
 ├── dashboard/       # Streamlit app (status page)
 ├── data/            # Bridge table and local data files
 └── docs/            # Design notes and schemas
