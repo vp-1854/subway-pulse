@@ -88,6 +88,13 @@ python -m ingestion.inject_synthetic_delay --stop-id 127N --delay 600
 ```
 Target end-to-end latency: marker turns yellow/red within 60 seconds.
 
+**Dashboard color test** (no Kafka/Spark needed, just MongoDB + FastAPI):
+```bash
+# Inject a SEVERE doc directly into MongoDB speed_layer
+python -m ingestion.inject_speed_layer --station-id 611 --level SEVERE
+```
+Times Sq-42 St marker (station_complex_id 611) turns red within 30 seconds (one Streamlit autorefresh cycle).
+
 ---
 
 ## Processing Jobs
@@ -138,7 +145,7 @@ subway-pulse/
 ├── ingestion/       # Kafka producers, GTFS + weather pollers
 ├── processing/      # PySpark batch and streaming jobs
 ├── serving/         # FastAPI app
-├── dashboard/       # Streamlit app (status page)
+├── dashboard/       # Streamlit app
 ├── data/            # Bridge table and local data files
 └── docs/            # Design notes and schemas
 ```
