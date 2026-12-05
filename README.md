@@ -1,4 +1,10 @@
-# Subway Pulse
+<p align="center">
+  <img src="docs/assets/subway-pulse-logo.svg" alt="Subway Pulse logo" width="96">
+</p>
+
+<h1 align="center">Subway Pulse</h1>
+
+<p align="center"><b>Real Time Subway Congestion Predictor</b></p>
 
 Real-time MTA subway congestion pipeline and live dashboard.
 
@@ -104,6 +110,14 @@ API available at `http://localhost:8000` (the one command launcher `scripts/run_
 streamlit run dashboard/app.py
 ```
 Dashboard available at `http://localhost:8501`.
+
+The top bar switches between three views and holds the search box, the line and status filters, a system health panel and a refresh button:
+
+* **Overview**: summary tiles, the live network map and a ranking of the most congested stations
+* **Stations**: the full sortable table of live scores
+* **Station detail**: one station's current status, 24 hour score history and next hour ridership forecast
+
+Stations without ridership history show as **No baseline** (grey) and have no score.
 
 ---
 
