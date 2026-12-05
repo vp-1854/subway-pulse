@@ -30,6 +30,7 @@ from processing.config import (
     BRIDGE_PARQUET,
     CHECKPOINT_DIR,
     STAGING_DIR,
+    STREAMING_SHUFFLE_PARTITIONS,
     ensure_dir,
     path_str,
 )
@@ -69,6 +70,7 @@ def build_pipeline(args: argparse.Namespace) -> None:
     spark = get_spark(
         "gtfs-vehicle-consumer",
         extra_packages=["org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0"],
+        shuffle_partitions=STREAMING_SHUFFLE_PARTITIONS,
     )
     spark.sparkContext.setLogLevel("WARN")
 

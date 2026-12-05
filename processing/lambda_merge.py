@@ -4,7 +4,7 @@ import argparse
 import os
 from pathlib import Path
 
-from processing.config import BRIDGE_PARQUET, CHECKPOINT_DIR, DEFAULT_DATA_DIR, STAGING_DIR
+from processing.config import BRIDGE_PARQUET, CHECKPOINT_DIR, DEFAULT_DATA_DIR, STAGING_DIR, STREAMING_SHUFFLE_PARTITIONS
 from processing.spark_utils import get_spark
 from processing.transforms import (
     MODERATE_THRESHOLD,
@@ -19,6 +19,7 @@ LAMBDA_DEBUG_OUTPUT_DIR = DEFAULT_DATA_DIR / "debug" / "lambda_merge"
 BASELINE_PARQUET_DIR = DEFAULT_DATA_DIR / "batch" / "station_capacity_baseline"
 STATION_MAX_PARQUET_DIR = DEFAULT_DATA_DIR / "batch" / "station_max_entries"
 MONGO_URI = os.environ.get("MONGO_URI", "mongodb://localhost:27017")
+NO_BASELINE_LEVEL = "NO_BASELINE"
 
 
 def delay_signal_schema():
@@ -47,6 +48,16 @@ def score_batch(batch_df, baseline_df, station_max_df, bridge_df, *, weather_buc
     from pyspark.sql import functions as F
 
     baseline = F.broadcast(baseline_df)
+    # Used when the live weather bucket has no row for this station, weekday and hour (snow days are
+    # rare, so many slots have no snow history). The clear-weather average is the fallback.
+    clear_baseline = F.broadcast(
+        baseline_df.filter(F.col("weather_bucket") == "clear").select(
+            "station_complex_id",
+            "day_of_week",
+            "hour_of_day",
+            F.col("avg_entries").alias("clear_avg_entries"),
+        )
+    )
     station_max = F.broadcast(station_max_df)
     bridge = F.broadcast(
         bridge_df.filter(F.col("station_complex_id").isNotNull())
@@ -62,8 +73,19 @@ def score_batch(batch_df, baseline_df, station_max_df, bridge_df, *, weather_buc
         .drop("_local_ts")
         .withColumn("weather_bucket", F.lit(weather_bucket))
         .join(baseline, on=["station_complex_id", "day_of_week", "hour_of_day", "weather_bucket"], how="left")
+        .join(clear_baseline, on=["station_complex_id", "day_of_week", "hour_of_day"], how="left")
         .join(station_max, on="station_complex_id", how="left")
         .join(bridge, on="station_complex_id", how="left")
+        .withColumn(
+            "baseline_source",
+            F.when(F.col("avg_entries").isNotNull(), F.lit("weather"))
+            .when(F.col("clear_avg_entries").isNotNull(), F.lit("clear_fallback"))
+            .otherwise(F.lit("none")),
+        )
+        .withColumn("avg_entries", F.coalesce(F.col("avg_entries"), F.col("clear_avg_entries")))
+        # Stations with no ridership history (the Staten Island Railway is not in the subway ridership
+        # data) have no demand to compare against, so they must not be scored as demand 0 = NORMAL.
+        .withColumn("has_baseline", F.col("avg_entries").isNotNull() & (F.col("max_hourly_entries") > 0))
     )
 
     return (
@@ -80,17 +102,20 @@ def score_batch(batch_df, baseline_df, station_max_df, bridge_df, *, weather_buc
         )
         .withColumn(
             "demand_intensity",
-            F.when(F.col("max_hourly_entries") > 0, F.col("avg_entries") / F.col("max_hourly_entries")).otherwise(F.lit(0.0)),
+            F.when(
+                F.col("has_baseline"),
+                F.least(F.lit(1.0), F.greatest(F.lit(0.0), F.col("avg_entries") / F.col("max_hourly_entries"))),
+            ),
         )
-        .withColumn("demand_intensity", F.least(F.lit(1.0), F.greatest(F.lit(0.0), F.col("demand_intensity"))))
         .withColumn("congestion_score", F.col("service_deficit") * F.col("demand_intensity"))
         .withColumn(
             "predicted_delay_mins",
-            (F.col("avg_arrival_delay_secs") / F.lit(60.0)) * (F.lit(1.0) + F.col("demand_intensity")),
+            (F.col("avg_arrival_delay_secs") / F.lit(60.0)) * (F.lit(1.0) + F.coalesce(F.col("demand_intensity"), F.lit(0.0))),
         )
         .withColumn(
             "alert_level",
-            F.when(F.col("congestion_score") >= F.lit(float(SEVERE_THRESHOLD)), F.lit("SEVERE"))
+            F.when(~F.col("has_baseline"), F.lit(NO_BASELINE_LEVEL))
+            .when(F.col("congestion_score") >= F.lit(float(SEVERE_THRESHOLD)), F.lit("SEVERE"))
             .when(F.col("congestion_score") >= F.lit(float(MODERATE_THRESHOLD)), F.lit("MODERATE"))
             .otherwise(F.lit("NORMAL")),
         )
@@ -106,6 +131,7 @@ def score_batch(batch_df, baseline_df, station_max_df, bridge_df, *, weather_buc
             "predicted_delay_mins",
             "alert_level",
             "weather_bucket",
+            "baseline_source",
             "inserted_at",
         )
     )
@@ -157,7 +183,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    spark = get_spark("subway-pulse-lambda-merge")
+    spark = get_spark("subway-pulse-lambda-merge", shuffle_partitions=STREAMING_SHUFFLE_PARTITIONS)
     baseline_df, station_max_df = load_batch_views(
         spark,
         source=args.batch_source,
@@ -170,9 +196,13 @@ def main() -> None:
 
     def process_micro_batch(batch_df, batch_id: int) -> None:
         bucket = get_current_weather_bucket()
-        scored = score_batch(batch_df, baseline_df, station_max_df, bridge_df, weather_bucket=bucket)
-        write_scored(scored, sink=args.sink, mongo_uri=args.mongo_uri, debug_output=args.debug_output)
-        print(f"processed lambda batch_id={batch_id} weather_bucket={bucket} rows={batch_df.count()}")
+        batch_df = batch_df.persist()
+        try:
+            scored = score_batch(batch_df, baseline_df, station_max_df, bridge_df, weather_bucket=bucket)
+            write_scored(scored, sink=args.sink, mongo_uri=args.mongo_uri, debug_output=args.debug_output)
+            print(f"processed lambda batch_id={batch_id} weather_bucket={bucket} rows={batch_df.count()}")
+        finally:
+            batch_df.unpersist()
 
     Path(args.debug_output).mkdir(parents=True, exist_ok=True)
     stream_reader = spark.readStream.schema(delay_signal_schema())

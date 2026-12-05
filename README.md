@@ -60,7 +60,7 @@ Use `SPEED_LAYER_LATEST_FIRST=1 LAMBDA_LATEST_FIRST=1` when retaining old
 staging/Mongo history but wanting the live dashboard to prioritize newest file
 backlog first.
 
-**1. Start the full stack** (Kafka, Zookeeper, Spark, Mongo, Cassandra)
+**1. Start the infrastructure** (Kafka, Zookeeper, Mongo, Cassandra; Spark jobs run locally from the virtualenv)
 ```bash
 cd infra
 docker compose up -d
@@ -186,7 +186,38 @@ subway-pulse/
 | Inspect Kafka topics | `docker exec -it subway_kafka kafka-topics --bootstrap-server localhost:9092 --list` |
 | Check consumer lag | `docker exec -it subway_kafka kafka-consumer-groups --bootstrap-server localhost:9092 --describe --all-groups` |
 | Tail DLQ | `docker exec -it subway_kafka kafka-console-consumer --bootstrap-server localhost:9092 --topic gtfs-dlq --from-beginning --max-messages 10` |
-| Spark UI | <http://localhost:8080> |
+| Spark UI | <http://localhost:4040> for the first running job, then 4041, 4042 and so on |
+| Optional Spark cluster | `cd infra && docker compose --profile cluster up -d` (master UI on <http://localhost:8080>) |
+| Refresh the batch layer | `bash scripts/refresh_batch.sh` (see below) |
+
+### Scheduling the batch refresh
+
+`scripts/refresh_batch.sh` refreshes the GTFS static schedule lookup and rebuilds the station baseline
+into parquet and Cassandra. It takes a lock so two runs never overlap, writes a log to
+`logs/refresh_batch/`, and needs the Docker stack (Cassandra) to be up. Add
+`REFRESH_RIDERSHIP=1` to also re-download, clean and join ridership and weather first (set
+`SUBWAY_PULSE_WINDOW_END` to the last day you want, and `NOAA_TOKEN` to refresh weather too).
+
+Run it nightly with cron (`crontab -e`, adjust the path):
+
+```cron
+30 4 * * * cd /Users/you/Desktop/subway-pulse && bash scripts/refresh_batch.sh
+```
+
+macOS may ask to give `cron` access to the Desktop folder the first time; keep the repo outside
+Desktop, Documents and Downloads if you want it fully unattended.
+
+### Streaming tuning
+
+Streaming jobs use 12 shuffle partitions (`SUBWAY_PULSE_STREAMING_SHUFFLE_PARTITIONS`) instead of
+Spark's default of 200, so each 30 second micro-batch writes a handful of files and the Lambda merge
+keeps up. `scripts/run_end_to_end.sh` clears the speed-layer checkpoints on start; if you start a
+streaming job by hand after changing this value, delete its folder under `checkpoints/` first
+because Spark refuses to resume stateful checkpoints with a different partition count.
+
+Stations with no ridership history (for example the Staten Island Railway) are written with
+`alert_level = "NO_BASELINE"` and no score, so they are never shown as normal. When the live weather
+has no baseline for a slot, the clear weather baseline is used and `baseline_source` records that.
 
 See [`docs/kafka_config.md`](docs/kafka_config.md) for partition layout, consumer
 groups, and tuning. See [`docs/mta_feeds.md`](docs/mta_feeds.md) for the MTA

@@ -156,7 +156,7 @@ The Lambda merge (`lambda_merge.py`) is the only writer to MongoDB. Cassandra ha
 ## Setup
 
 ```bash
-# Start full stack (Kafka, Spark, MongoDB, Cassandra)
+# Start the infrastructure (Kafka, Zookeeper, MongoDB, Cassandra). Spark jobs run locally.
 cd infra && docker compose up -d && cd ..
 
 # First-time only: create MongoDB TTL index

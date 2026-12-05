@@ -41,8 +41,9 @@ from pyspark.sql.types import (
 )
 
 from ingestion.config import KAFKA_BOOTSTRAP, TOPIC_TRIPS
-from processing.config import CHECKPOINT_DIR, REPO_ROOT, STAGING_DIR, ensure_dir, path_str
+from processing.config import CHECKPOINT_DIR, REPO_ROOT, STAGING_DIR, STREAMING_SHUFFLE_PARTITIONS, ensure_dir, path_str
 from processing.spark_utils import get_spark
+from processing.transforms import COMPUTED_DELAY_BOUNDS_SECS, PREFIX_DELAY_BOUNDS_SECS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("gtfs_trips_consumer")
@@ -93,10 +94,28 @@ TRIP_UPDATE_SCHEMA = StructType([
 ])
 
 
+def bound_computed_delays(df):
+    """Drop schedule-derived delays that fall outside the plausible band for how they were matched.
+
+    Expects columns arrival_delay_computed and sched_match ("full", "prefix" or null) and returns the
+    same frame with implausible computed delays set to null, so they are treated as missing.
+    """
+    full_lo, full_hi = COMPUTED_DELAY_BOUNDS_SECS
+    prefix_lo, prefix_hi = PREFIX_DELAY_BOUNDS_SECS
+    delay = F.col("arrival_delay_computed")
+    plausible = (
+        F.when(F.col("sched_match") == "full", delay.between(full_lo, full_hi))
+        .when(F.col("sched_match") == "prefix", delay.between(prefix_lo, prefix_hi))
+        .otherwise(F.lit(False))
+    )
+    return df.withColumn("arrival_delay_computed", F.when(plausible, delay))
+
+
 def build_pipeline(args: argparse.Namespace) -> None:
     spark = get_spark(
         "gtfs-trips-consumer",
         extra_packages=["org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0"],
+        shuffle_partitions=STREAMING_SHUFFLE_PARTITIONS,
     )
     spark.sparkContext.setLogLevel("WARN")
 
@@ -195,6 +214,12 @@ def build_pipeline(args: argparse.Namespace) -> None:
               (F.col("stop_id") == F.col("sched_prefix_stop_id")),
               how="left")
         .drop("sched_prefix", "sched_prefix_stop_id")
+        # Remember how the schedule was matched before the two values are merged.
+        .withColumn(
+            "sched_match",
+            F.when(F.col("sched_arr_secs").isNotNull(), F.lit("full"))
+             .when(F.col("sched_arr_secs_prefix").isNotNull(), F.lit("prefix")),
+        )
         # Coalesce: prefer full match, fall back to prefix match.
         .withColumn(
             "sched_arr_secs",
@@ -224,6 +249,7 @@ def build_pipeline(args: argparse.Namespace) -> None:
                 (F.col("arrival_time_epoch") - F.col("scheduled_arrival_unix")).cast(IntegerType()),
             ),
         )
+        .transform(bound_computed_delays)
         .withColumn(
             # Coalesce: prefer the MTA-published delay (L line), fall back
             # to our computed delay (every other route).
@@ -233,6 +259,7 @@ def build_pipeline(args: argparse.Namespace) -> None:
         .withColumn(
             "delay_source",
             F.when(F.col("arrival_delay_native").isNotNull(), F.lit("native"))
+             .when(F.col("arrival_delay_computed").isNotNull() & (F.col("sched_match") == "prefix"), F.lit("computed_prefix"))
              .when(F.col("arrival_delay_computed").isNotNull(), F.lit("computed"))
              .otherwise(F.lit("missing")),
         )

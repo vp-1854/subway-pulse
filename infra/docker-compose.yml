@@ -63,9 +63,12 @@ services:
       "
     restart: "no"
 
+  # The Spark standalone cluster is optional. Every job in this project runs in local mode from the
+  # virtualenv, so these two services only start with: docker compose --profile cluster up -d
   spark-master:
     image: apache/spark:3.5.0
     container_name: subway_spark_master
+    profiles: ["cluster"]
     user: root
     command: ["/opt/spark/sbin/start-master.sh"]
     environment:
@@ -87,6 +90,7 @@ services:
   spark-worker:
     image: apache/spark:3.5.0
     container_name: subway_spark_worker
+    profiles: ["cluster"]
     user: root
     depends_on:
       spark-master:

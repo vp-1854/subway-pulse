@@ -35,6 +35,10 @@ NOAA_CDO_DATA_URL = "https://www.ncei.noaa.gov/cdo-web/api/v2/data"
 DATA_WINDOW_START = os.environ.get("SUBWAY_PULSE_WINDOW_START", "2025-11-01")
 DATA_WINDOW_END = os.environ.get("SUBWAY_PULSE_WINDOW_END", "2026-09-30")
 
+# Streaming jobs shuffle small micro-batches. Spark's default of 200 shuffle partitions makes every
+# 30 second batch write up to 200 tiny files, which slows the next stage that has to read them back.
+STREAMING_SHUFFLE_PARTITIONS = int(os.environ.get("SUBWAY_PULSE_STREAMING_SHUFFLE_PARTITIONS", "12"))
+
 
 def ensure_parent(path: str | Path) -> Path:
     resolved = Path(path)

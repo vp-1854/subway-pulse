@@ -2,7 +2,11 @@ import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from processing.calibrate_thresholds import summarize_scores
 from processing.transforms import (
+    COMPUTED_DELAY_BOUNDS_SECS,
+    MIN_BUCKET_OBSERVATIONS,
+    PREFIX_DELAY_BOUNDS_SECS,
     classify_alert_level,
     classify_weather,
     compute_congestion_score,
@@ -51,6 +55,33 @@ class TransformTests(unittest.TestCase):
         self.assertEqual(classify_alert_level(0.1), "NORMAL")
         self.assertEqual(classify_alert_level(0.2), "MODERATE")
         self.assertEqual(classify_alert_level(0.5), "SEVERE")
+        self.assertEqual(classify_alert_level(0.1999), "NORMAL")
+        self.assertEqual(classify_alert_level(0.4999), "MODERATE")
+        self.assertEqual(classify_alert_level(1.0), "SEVERE")
+
+    def test_delay_bounds_are_ordered_and_prefix_is_tighter(self):
+        for lo, hi in (COMPUTED_DELAY_BOUNDS_SECS, PREFIX_DELAY_BOUNDS_SECS):
+            self.assertLess(lo, 0)
+            self.assertGreater(hi, 0)
+        self.assertGreaterEqual(PREFIX_DELAY_BOUNDS_SECS[0], COMPUTED_DELAY_BOUNDS_SECS[0])
+        self.assertLessEqual(PREFIX_DELAY_BOUNDS_SECS[1], COMPUTED_DELAY_BOUNDS_SECS[1])
+        self.assertGreaterEqual(MIN_BUCKET_OBSERVATIONS, 1)
+
+    def test_summarize_scores_counts_levels_and_skips_missing(self):
+        summary = summarize_scores([0.0] * 90 + [0.25] * 6 + [0.6] * 4 + [None, float("nan")])
+        self.assertEqual(summary["count"], 100)
+        self.assertAlmostEqual(summary["moderate_share"], 0.06)
+        self.assertAlmostEqual(summary["severe_share"], 0.04)
+        self.assertEqual(summary["findings"], ["Alert shares are in a plausible range for the sample."])
+
+    def test_summarize_scores_flags_thresholds_that_alert_too_often(self):
+        summary = summarize_scores([0.0] * 60 + [0.3] * 20 + [0.7] * 20)
+        self.assertEqual(len(summary["findings"]), 2)
+        self.assertTrue(any("SEVERE_THRESHOLD" in f for f in summary["findings"]))
+        self.assertTrue(any("MODERATE_THRESHOLD" in f for f in summary["findings"]))
+
+    def test_summarize_scores_handles_no_rows(self):
+        self.assertEqual(summarize_scores([None])["count"], 0)
 
 
     def test_spark_day_of_week_matches_spark_numbering(self):
