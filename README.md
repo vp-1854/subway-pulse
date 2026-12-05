@@ -22,7 +22,7 @@ Ingests live GTFS-Realtime feeds, computes per-station congestion scores using a
 - Docker Desktop
 - Python 3.11 or newer (the pinned `cassandra-driver` 3.29.3 supports 3.12 and 3.13)
 - Java 17+ for PySpark
-- See `requirements.txt` for pinned dependencies
+- See `requirements.txt` / `requirements-lock.txt` for pinned dependencies
 
 Install Python dependencies:
 ```bash
@@ -32,6 +32,33 @@ pip install -r requirements.txt
 ---
 
 ## Quick Start
+
+**One-command local demo**
+```bash
+./scripts/run_end_to_end.sh
+```
+
+The script starts Docker infra, initializes Cassandra/MongoDB, optionally
+loads the Cassandra batch baseline from `data/ridership_weather_baseline/`,
+starts GTFS/weather ingestion, Spark consumers, speed layer, Lambda
+merge, FastAPI, and Streamlit. Logs and PIDs are written under
+`logs/e2e_<timestamp>/`. Stop with `Ctrl+C`; Docker containers are left
+running for inspection.
+
+Useful overrides:
+```bash
+LOAD_BASELINE=0 ./scripts/run_end_to_end.sh
+CLEAN_PROCESSING_OUTPUTS=0 ./scripts/run_end_to_end.sh
+STARTING_OFFSETS=earliest ./scripts/run_end_to_end.sh
+START_DASHBOARD=0 ./scripts/run_end_to_end.sh
+ENABLE_PROCESS_MONITOR=1 ./scripts/run_end_to_end.sh
+TAIL_LOGS=1 ./scripts/run_end_to_end.sh
+SPEED_LAYER_LATEST_FIRST=1 LAMBDA_LATEST_FIRST=1 ./scripts/run_end_to_end.sh
+```
+
+Use `SPEED_LAYER_LATEST_FIRST=1 LAMBDA_LATEST_FIRST=1` when retaining old
+staging/Mongo history but wanting the live dashboard to prioritize newest file
+backlog first.
 
 **1. Start the full stack** (Kafka, Zookeeper, Spark, Mongo, Cassandra)
 ```bash
@@ -70,7 +97,7 @@ spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0 \
 ```bash
 uvicorn serving.main:app --reload
 ```
-API available at `http://localhost:8000`. Check `http://localhost:8000/health` to confirm MongoDB and Cassandra are reachable.
+API available at `http://localhost:8000` (the one command launcher `scripts/run_end_to_end.sh` uses port 8002 instead and points the dashboard at it; set `API_PORT` to change it). Check `http://localhost:8000/health` to confirm MongoDB and Cassandra are reachable.
 
 **7. Run the dashboard**
 ```bash
@@ -147,7 +174,7 @@ subway-pulse/
 ├── serving/         # FastAPI app
 ├── dashboard/       # Streamlit app
 ├── data/            # Bridge table and local data files
-└── docs/            # Design notes and schemas
+└── docs/            # Analytics report
 ```
 
 ---
