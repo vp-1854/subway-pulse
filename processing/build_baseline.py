@@ -6,13 +6,20 @@ from pathlib import Path
 from processing.config import DEFAULT_DATA_DIR, RIDERSHIP_CLEAN_DIR, WEATHER_CLEAN_DIR
 from processing.cassandra_writer import write_to_cassandra
 from processing.spark_utils import get_spark
+from processing.transforms import MIN_BUCKET_OBSERVATIONS
 
 
 BASELINE_OUTPUT_DIR = DEFAULT_DATA_DIR / "batch" / "station_capacity_baseline"
 STATION_MAX_OUTPUT_DIR = DEFAULT_DATA_DIR / "batch" / "station_max_entries"
 
 
-def build_baseline_dataframes(ridership_df, weather_df=None, *, lookback_days: int = 90):
+def build_baseline_dataframes(
+    ridership_df,
+    weather_df=None,
+    *,
+    lookback_days: int = 90,
+    min_bucket_obs: int = MIN_BUCKET_OBSERVATIONS,
+):
     from pyspark.sql import functions as F
 
     ridership = ridership_df
@@ -46,11 +53,31 @@ def build_baseline_dataframes(ridership_df, weather_df=None, *, lookback_days: i
         F.col("entries").cast("double").alias("entries"),
     ).filter(F.col("station_complex_id").isNotNull() & F.col("entries").isNotNull())
 
-    baseline = prepared.groupBy("station_complex_id", "day_of_week", "hour_of_day", "weather_bucket").agg(
+    slot_keys = ["station_complex_id", "day_of_week", "hour_of_day"]
+    per_bucket = prepared.groupBy(*slot_keys, "weather_bucket").agg(
         F.avg("entries").alias("avg_entries"),
         F.stddev("entries").alias("std_entries"),
         F.percentile_approx("entries", 0.95).alias("p95_entries"),
+        F.count("entries").alias("n_obs"),
     )
+    if min_bucket_obs and min_bucket_obs > 0:
+        # Snow and rain days are rare, so a bucket can rest on one or two observations for a given
+        # station, weekday and hour. Those rows use the all-weather statistics for the same slot.
+        all_weather = prepared.groupBy(*slot_keys).agg(
+            F.avg("entries").alias("avg_all"),
+            F.stddev("entries").alias("std_all"),
+            F.percentile_approx("entries", 0.95).alias("p95_all"),
+        )
+        thin = F.col("n_obs") < F.lit(int(min_bucket_obs))
+        baseline = per_bucket.join(all_weather, on=slot_keys, how="left").select(
+            *slot_keys,
+            "weather_bucket",
+            F.when(thin, F.col("avg_all")).otherwise(F.col("avg_entries")).alias("avg_entries"),
+            F.when(thin, F.col("std_all")).otherwise(F.col("std_entries")).alias("std_entries"),
+            F.when(thin, F.col("p95_all")).otherwise(F.col("p95_entries")).alias("p95_entries"),
+        )
+    else:
+        baseline = per_bucket.drop("n_obs")
     station_max = prepared.groupBy("station_complex_id").agg(F.max("entries").alias("max_hourly_entries"))
     return baseline, station_max
 
@@ -75,6 +102,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--baseline-output", default=str(BASELINE_OUTPUT_DIR))
     parser.add_argument("--station-max-output", default=str(STATION_MAX_OUTPUT_DIR))
     parser.add_argument("--lookback-days", type=int, default=90)
+    parser.add_argument(
+        "--min-bucket-obs",
+        type=int,
+        default=MIN_BUCKET_OBSERVATIONS,
+        help="Weather buckets with fewer observations per station, weekday and hour use the all-weather average (0 disables).",
+    )
     parser.add_argument("--sink", default="parquet", help="Comma-separated sinks: parquet,cassandra")
     return parser.parse_args()
 
@@ -88,7 +121,9 @@ def main() -> None:
     else:
         ridership_df = spark.read.parquet(args.ridership_input)
         weather_df = spark.read.parquet(args.weather_input)
-    baseline_df, station_max_df = build_baseline_dataframes(ridership_df, weather_df, lookback_days=args.lookback_days)
+    baseline_df, station_max_df = build_baseline_dataframes(
+        ridership_df, weather_df, lookback_days=args.lookback_days, min_bucket_obs=args.min_bucket_obs
+    )
     write_outputs(
         baseline_df,
         station_max_df,

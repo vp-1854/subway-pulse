@@ -3,13 +3,17 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from processing.config import CHECKPOINT_DIR, STAGING_DIR
+from processing.config import CHECKPOINT_DIR, STAGING_DIR, STREAMING_SHUFFLE_PARTITIONS
 from processing.spark_utils import get_spark
 
 
 VEHICLE_POSITIONS_DIR = STAGING_DIR / "vehicle_positions"
 TRIP_DELAYS_DIR = STAGING_DIR / "trip_delays"
 SPEED_LAYER_DELAYS_DIR = STAGING_DIR / "speed_layer_delays"
+
+# A vehicle report and a trip update are matched when they are at most this far apart.
+JOIN_WINDOW = "5 MINUTES"
+JOIN_WATERMARK = "5 minutes"
 
 
 def vehicle_schema():
@@ -57,30 +61,32 @@ def trip_delay_schema():
 def build_delay_stream(vehicle_stream, trip_delay_stream):
     from pyspark.sql import functions as F
 
+    # Each side gets its own column names so the join condition below can be written as one SQL
+    # expression. Spark only drops old join state when it can read the watermark columns and the
+    # time bounds out of that expression (the form used in the Structured Streaming guide). The
+    # previous Column-object condition referred to the pre-watermark DataFrames, so Spark logged a
+    # StreamingJoinHelper warning and kept every row in state forever.
     vehicles = vehicle_stream.select(
-        "trip_id",
-        "stop_id",
+        F.col("trip_id").alias("v_trip_id"),
+        F.col("stop_id").alias("v_stop_id"),
         "station_complex_id",
         F.col("event_timestamp").alias("vehicle_timestamp"),
     ).filter(F.col("station_complex_id").isNotNull())
 
     delays = trip_delay_stream.select(
-        "trip_id",
-        "stop_id",
+        F.col("trip_id").alias("d_trip_id"),
+        F.col("stop_id").alias("d_stop_id"),
         F.col("arrival_delay_secs").cast("double").alias("arrival_delay_secs"),
         F.col("event_timestamp").alias("trip_timestamp"),
     ).filter(F.col("arrival_delay_secs").isNotNull())
 
-    joined = vehicles.withWatermark("vehicle_timestamp", "5 minutes").join(
-        delays.withWatermark("trip_timestamp", "5 minutes"),
-        on=[
-            vehicles.trip_id == delays.trip_id,
-            vehicles.stop_id == delays.stop_id,
-            delays.trip_timestamp.between(
-                vehicles.vehicle_timestamp - F.expr("INTERVAL 5 MINUTES"),
-                vehicles.vehicle_timestamp + F.expr("INTERVAL 5 MINUTES"),
-            ),
-        ],
+    joined = vehicles.withWatermark("vehicle_timestamp", JOIN_WATERMARK).join(
+        delays.withWatermark("trip_timestamp", JOIN_WATERMARK),
+        F.expr(
+            "v_trip_id = d_trip_id AND v_stop_id = d_stop_id "
+            f"AND trip_timestamp >= vehicle_timestamp - INTERVAL {JOIN_WINDOW} "
+            f"AND trip_timestamp <= vehicle_timestamp + INTERVAL {JOIN_WINDOW}"
+        ),
         how="inner",
     )
 
@@ -118,7 +124,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    spark = get_spark("subway-pulse-speed-layer-join")
+    spark = get_spark("subway-pulse-speed-layer-join", shuffle_partitions=STREAMING_SHUFFLE_PARTITIONS)
 
     vehicle_reader = spark.readStream.schema(vehicle_schema())
     delay_reader = spark.readStream.schema(trip_delay_schema())

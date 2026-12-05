@@ -6,8 +6,16 @@ import subprocess
 from typing import Iterable
 
 
-def get_spark(app_name: str, extra_packages: Iterable[str] | None = None):
-    """Create a SparkSession with repo defaults and optional connector packages."""
+def get_spark(
+    app_name: str,
+    extra_packages: Iterable[str] | None = None,
+    shuffle_partitions: int | None = None,
+):
+    """Create a SparkSession with repo defaults and optional connector packages.
+
+    shuffle_partitions overrides spark.sql.shuffle.partitions; streaming jobs pass a small value so each
+    micro-batch writes a handful of files instead of 200. SPARK_CONF_* environment variables still win.
+    """
     require_java_17()
     from pyspark.sql import SparkSession
 
@@ -30,6 +38,9 @@ def get_spark(app_name: str, extra_packages: Iterable[str] | None = None):
         builder.config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
     )
+
+    if shuffle_partitions is not None:
+        builder = builder.config("spark.sql.shuffle.partitions", str(int(shuffle_partitions)))
 
     for key, value in os.environ.items():
         if key.startswith("SPARK_CONF_"):

@@ -18,6 +18,7 @@ TTL index: `inserted_at` — documents expire after 24 hours
   "predicted_delay_mins":  5.2,
   "alert_level":           "MODERATE",
   "weather_bucket":        "clear",
+  "baseline_source":       "weather",
   "inserted_at":           "2024-04-21T08:30:05Z"
 }
 ```
@@ -31,11 +32,12 @@ TTL index: `inserted_at` — documents expire after 24 hours
 | `event_timestamp` | ISO 8601 UTC | End of the 10-minute window this score covers |
 | `avg_arrival_delay_secs` | float | Rolling 10-min mean of `arrival.delay` from GTFS TripUpdates |
 | `service_deficit` | float [0, 1] | `clamp((avg_arrival_delay_secs - 60) / 240, 0, 1)` |
-| `demand_intensity` | float [0, 1] | `avg_entries / max_hourly_entries` from batch baseline |
-| `congestion_score` | float [0, 1] | `service_deficit × demand_intensity` |
+| `demand_intensity` | float [0, 1] or null | `avg_entries / max_hourly_entries` from batch baseline; null when the station has no baseline |
+| `congestion_score` | float [0, 1] or null | `service_deficit × demand_intensity`; null when the station has no baseline |
 | `predicted_delay_mins` | float | `(avg_arrival_delay_secs / 60) × (1 + demand_intensity)` |
-| `alert_level` | string | `"NORMAL"` / `"MODERATE"` (≥ 0.20) / `"SEVERE"` (≥ 0.50) |
+| `alert_level` | string | `"NORMAL"` / `"MODERATE"` (≥ 0.20) / `"SEVERE"` (≥ 0.50) / `"NO_BASELINE"` (station has no ridership history, for example the Staten Island Railway) |
 | `weather_bucket` | string | `"clear"` / `"rain"` / `"snow"` at time of computation |
+| `baseline_source` | string | `"weather"` (baseline for the live weather bucket), `"clear_fallback"` (no history for that bucket, clear weather used) or `"none"` |
 | `inserted_at` | ISO 8601 UTC | Write timestamp — used by the 24-hour TTL index |
 
 ## Notes

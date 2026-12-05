@@ -11,6 +11,14 @@ MODERATE_THRESHOLD = 0.20
 SEVERE_THRESHOLD = 0.50
 SERVICE_GRACE_SECS = 60.0
 SERVICE_SATURATION_SECS = 300.0
+# Schedule-derived delay estimates (routes that do not publish arrival.delay) are only trusted inside
+# these bounds. A full trip_id match is exact; the prefix fallback uses a median over many runs, so it
+# gets a tighter band. Values outside the band come from a wrong schedule match, not a real delay.
+COMPUTED_DELAY_BOUNDS_SECS = (-600, 1800)
+PREFIX_DELAY_BOUNDS_SECS = (-300, 900)
+# A weather bucket needs at least this many observations for a station, weekday and hour before its
+# own average is used; otherwise the all-weather average is used instead.
+MIN_BUCKET_OBSERVATIONS = 3
 RAIN_THRESHOLD_IN = 0.1
 SNOW_THRESHOLD_IN = 0.1
 

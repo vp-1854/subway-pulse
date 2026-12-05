@@ -71,7 +71,7 @@ register a group visible to `kafka-consumer-groups --list` or
 `--describe --group spark-vehicle-consumer`.
 
 To check Spark consumer progress, use the Spark UI Streaming tab
-(`http://localhost:8080` → application → Streaming Query) or read the
+(`http://localhost:4040` → Structured Streaming tab; 4041, 4042 and so on for the other jobs) or read the
 checkpoint directory's `offsets/` files. The `gtfs-monitor` group, which
 uses the regular `KafkaConsumer` API, IS visible in `--list`.
 

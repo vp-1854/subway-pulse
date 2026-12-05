@@ -148,7 +148,19 @@ bounded by the quality and shape of the public transit feeds. GTFS-Realtime
 fields are not uniform across routes, so the trips consumer must combine native
 delay fields with static-schedule-derived delay estimates. This makes the delay
 signal useful for station-level aggregation, but not a replacement for exact
-train operations data.
+train operations data. Schedule-derived delays are only used inside a plausible
+band (-10 to +30 minutes for an exact trip match, -5 to +15 minutes for the
+coarser prefix match used by the L, 7, SI, FX and 7X feeds); anything outside it
+comes from a wrong schedule match and is discarded instead of being averaged in.
+Each trip delay row records how it was obtained in `delay_source`
+(`native`, `computed`, `computed_prefix`).
+
+Weather buckets are unevenly populated (13 snow days against 248 clear days in the
+one year window). Buckets with fewer than three observations for a station,
+weekday and hour use the all-weather average, and the live merge falls back to
+the clear weather baseline when a bucket has no row at all. Stations without
+ridership history, such as the Staten Island Railway, are marked `NO_BASELINE`
+instead of being scored as zero demand.
 
 Station-level stream skew is measurable: validation saw a `43x` max-to-median
 input skew ratio, driven largely by terminal stations with longer dwell behavior.
